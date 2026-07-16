@@ -11,7 +11,7 @@ from .generator import generate_assertions
 from .isolation import create_isolated_workspace
 from .manifest import env_flag
 from .models import GenerationMode, SpecSource, ValidationError
-from .real_design import run_design
+from .real_design import run_design, verify_from_output_dir
 from .paths import dotenv_path, results_root, runs_root
 from .self_test import run_formal_self_test
 from .suite_runner import SuiteConfig, run_suite
@@ -217,6 +217,33 @@ def cmd_run_design(args: argparse.Namespace) -> int:
     return 0 if result["summary"]["generation"]["succeeded"] else 2
 
 
+def cmd_verify_folder(args: argparse.Namespace) -> int:
+    """Formal-verify a pre-generated assertion folder (no generation run).
+
+    This is the pure-verifier entrypoint: it consumes a generator's output
+    folder (the generation_result.json contract) and runs only the SymbiYosys
+    formal backend, so any external generator can be scored by this harness.
+    """
+    design = get_design(args.design, args.checkout)
+    result = verify_from_output_dir(
+        design,
+        args.generation_dir,
+        output_root=args.output_root or results_root(),
+        max_mutants=args.max_mutants,
+        mode=GenerationMode(args.mode),
+    )
+    _print_json({
+        "run_id": result["run_id"],
+        "status": result["status"],
+        "result_path": result["result_path"],
+        "design": design.key,
+        "generation_dir": str(args.generation_dir),
+        "completed_end_to_end": result["summary"]["design_completed_end_to_end"],
+        "official_jaspergold_result": False,
+    })
+    return 0 if result["summary"]["generation"]["succeeded"] else 2
+
+
 def cmd_run_suite(args: argparse.Namespace) -> int:
     config = SuiteConfig(
         mode=GenerationMode(args.mode),
@@ -288,6 +315,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--contract-executable", default=None)
     p.add_argument("--contract-tool-root", default=None)
     p.set_defaults(func=cmd_run_design)
+
+    p = sub.add_parser("verify-folder", help="Formal-verify a pre-generated assertion folder (no generation)")
+    _checkout_arg(p)
+    p.add_argument("--design", required=True)
+    p.add_argument("--generation-dir", type=Path, required=True,
+                   help="Directory containing generation_result.json produced by any generator")
+    p.add_argument("--mode", choices=MODE_CHOICES, default=GenerationMode.BUG_PREVENTION.value)
+    p.add_argument("--output-root", type=Path, default=None)
+    p.add_argument("--max-mutants", type=int, default=1)
+    p.set_defaults(func=cmd_verify_folder)
 
     p = sub.add_parser("run-suite")
     _checkout_arg(p)

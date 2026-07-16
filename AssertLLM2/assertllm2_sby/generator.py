@@ -298,44 +298,7 @@ def generate_assertions(
         raise
 
 
-def load_generation_result_from_artifacts(
-    artifact_dir: Path,
-    *,
-    output_dir: Path | None = None,
-) -> GenerationResult:
-    source = artifact_dir.resolve()
-    result_path = source / "generation_result.json"
-    if not result_path.is_file():
-        raise GenerationBlocked(f"generation_result.json not found: {result_path}")
-    payload = json.loads(result_path.read_text(encoding="utf-8"))
-    target = (output_dir or source).resolve()
-    target.mkdir(parents=True, exist_ok=True)
-    if target != source:
-        for item in source.iterdir():
-            if item.is_file():
-                (target / item.name).write_bytes(item.read_bytes())
-    candidates = tuple(
-        AssertionCandidate(
-            assertion_id=row["assertion_id"],
-            text=row.get("text") or "",
-            classification=AssertionClassification(row.get("classification") or AssertionClassification.INVALID_OUTPUT.value),
-            reasons=tuple(row.get("reasons") or ()),
-            label=row.get("label"),
-        )
-        for row in payload.get("candidates", [])
-    )
-    metadata = dict(payload.get("metadata") or {})
-    metadata["reused_from_generation_artifacts"] = str(source)
-    raw_response_path = target / Path(payload["raw_response_path"]).name if payload.get("raw_response_path") else None
-    assertions_path = target / Path(payload["assertions_path"]).name if payload.get("assertions_path") else None
-    return GenerationResult(
-        design_key=payload["design_key"],
-        workspace=Path(payload.get("workspace") or "."),
-        output_dir=target,
-        succeeded=bool(payload.get("succeeded")),
-        blocked_reason=payload.get("blocked_reason"),
-        raw_response_path=raw_response_path if raw_response_path and raw_response_path.exists() else None,
-        assertions_path=assertions_path if assertions_path and assertions_path.exists() else None,
-        candidates=candidates,
-        metadata=metadata,
-    )
+# The folder loader lives in the neutral gen_output module (the generator/
+# verifier contract). Re-exported here for backwards compatibility with callers
+# that imported it from the generator.
+from .gen_output import load_generation_output as load_generation_result_from_artifacts  # noqa: E402,F401

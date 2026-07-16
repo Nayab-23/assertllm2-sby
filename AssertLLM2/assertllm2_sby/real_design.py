@@ -13,12 +13,14 @@ from typing import Any, Callable
 
 from .assertion_lowering import classify_and_lower_assertion
 from .compat import write_compatibility_artifacts
-from .contract_adapter import generate_contract_assertions
 from .formal_types import FormalConfig, FormalResult, FormalStatus, FormalTask, LoweredAssertion, SourcePlan
-from .generator import generate_assertions, load_generation_result_from_artifacts
-from .isolation import create_isolated_workspace, validate_workspace_isolation
+# Generator-side imports (generator, contract_adapter, isolation) are deliberately
+# NOT imported at module scope. The verification path must not depend on any
+# assertion generator; generation modules are imported lazily inside _generate().
+from .gen_output import load_generation_output
 from .manifest import read_json, repo_state, sha256_file, write_json
-from .models import AssertionCandidate, DesignRecord, GenerationMode, GenerationResult, SpecSource, ValidationError
+from .models import AssertionCandidate, DesignRecord, GenerationMode, GenerationResult, ValidationError
+from .runtime_config import generator_defaults  # neutral config helper (no generator import)
 from .mutation_runner import (
     buggy_rtl_files,
     bug_hunting_metrics,
@@ -29,7 +31,6 @@ from .mutation_runner import (
     mutation_results_payload,
     mutant_source_plan as build_mutant_source_plan,
 )
-from .runtime_config import generator_defaults
 from .sby_backend import run_sby_task
 from .harness_builder import yosys_script_lines
 from .source_plan import build_source_plan, source_plan_artifact, write_blackbox_stubs
@@ -401,6 +402,89 @@ def model_configuration(gen: GenerationResult) -> dict[str, Any]:
     }
 
 
+def _prepare_run(
+    design: DesignRecord, output_root: Path | None
+) -> tuple[Path, str, list[str], list[str], str]:
+    """Create the run output directory and shared bookkeeping.
+
+    Shared by both entrypoints (generate-then-verify and verify-only) so the
+    on-disk run layout is identical regardless of how assertions were produced.
+    """
+    resolved_output_root = output_root or results_root()
+    run_id = utc_run_id(design)
+    outdir = resolved_output_root / run_id
+    outdir.mkdir(parents=True, exist_ok=False)
+    shutil.copy2(config_path(), outdir / "config.snapshot.yaml")
+    (outdir / "generation_artifacts").mkdir()
+    (outdir / "formal").mkdir()
+    selection_reason = (
+        "Selected as a relatively small single-clock Verilog design with spec.md, "
+        "a clear top module, complete single-file RTL, and cached mutants."
+    )
+    stages: list[str] = ["dataset_lookup"]
+    failures: list[str] = []
+    return outdir, run_id, stages, failures, selection_reason
+
+
+def _generate(
+    design: DesignRecord,
+    *,
+    mode: GenerationMode,
+    method: str,
+    outdir: Path,
+    stages: list[str],
+    reuse_generation_artifacts: Path | None,
+    contract_config: dict[str, Any] | None,
+    transport: Callable[[str, str, dict[str, Any]], dict[str, Any]] | None,
+) -> GenerationResult:
+    """Run the requested assertion generator and return its output folder.
+
+    Generator modules (``generator``, ``contract_adapter``, ``isolation``) are
+    imported here, lazily. Nothing at module scope in this file imports them, so
+    the verification path and :func:`verify_from_output_dir` never depend on any
+    assertion generator.
+    """
+    if method == "contract-inference":
+        from .contract_adapter import generate_contract_assertions
+
+        stages.append("contract_inference_generation")
+        return generate_contract_assertions(
+            design,
+            mode=mode,
+            output_dir=outdir / "generation_artifacts",
+            config=contract_config,
+        )
+    if method == "llm-spec":
+        from .generator import generate_assertions, load_generation_result_from_artifacts
+        from .isolation import create_isolated_workspace, validate_workspace_isolation
+        from .models import SpecSource
+        from .runtime_config import generator_defaults
+
+        stages.append("create_isolated_workspace")
+        workspace = create_isolated_workspace(
+            design,
+            mode=mode,
+            spec_source=SpecSource.SPEC_MD,
+            output_root=outdir / "isolated_input",
+            generator_config={"spec_source": "spec_md"},
+        )
+        validate_workspace_isolation(workspace.root)
+        shutil.copy2(workspace.manifest_path, outdir / "isolated_input_manifest.json")
+        stages.append("anthropic_generation")
+        if reuse_generation_artifacts is not None:
+            return load_generation_result_from_artifacts(
+                reuse_generation_artifacts,
+                output_dir=outdir / "generation_artifacts",
+            )
+        return generate_assertions(
+            workspace,
+            output_dir=outdir / "generation_artifacts",
+            config=generator_defaults(),
+            transport=transport,
+        )
+    raise ValidationError(f"unsupported generation method: {method}")
+
+
 def run_design(
     design: DesignRecord,
     *,
@@ -413,59 +497,92 @@ def run_design(
     method: str = "llm-spec",
     contract_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    config = config or FormalConfig()
-    resolved_output_root = output_root or results_root()
-    run_id = utc_run_id(design)
-    outdir = resolved_output_root / run_id
-    outdir.mkdir(parents=True, exist_ok=False)
-    shutil.copy2(config_path(), outdir / "config.snapshot.yaml")
-    (outdir / "generation_artifacts").mkdir()
-    (outdir / "formal").mkdir()
-
-    selection_reason = (
-        "Selected as a relatively small single-clock Verilog design with spec.md, "
-        "a clear top module, complete single-file RTL, and cached mutants."
+    """Generate assertions with the requested method, then verify them."""
+    outdir, run_id, stages, failures, selection_reason = _prepare_run(design, output_root)
+    gen = _generate(
+        design,
+        mode=mode,
+        method=method,
+        outdir=outdir,
+        stages=stages,
+        reuse_generation_artifacts=reuse_generation_artifacts,
+        contract_config=contract_config,
+        transport=transport,
     )
-    stages: list[str] = []
-    failures: list[str] = []
+    return _verify(
+        design,
+        gen,
+        outdir=outdir,
+        run_id=run_id,
+        stages=stages,
+        failures=failures,
+        selection_reason=selection_reason,
+        config=config,
+        mode=mode,
+        method=method,
+        max_mutants=max_mutants,
+    )
 
-    stages.append("dataset_lookup")
-    gen: GenerationResult
-    if method == "contract-inference":
-        stages.append("contract_inference_generation")
-        gen = generate_contract_assertions(
-            design,
-            mode=mode,
-            output_dir=outdir / "generation_artifacts",
-            config=contract_config,
-        )
-    elif method == "llm-spec":
-        stages.append("create_isolated_workspace")
-        workspace = create_isolated_workspace(
-            design,
-            mode=mode,
-            spec_source=SpecSource.SPEC_MD,
-            output_root=outdir / "isolated_input",
-            generator_config={"spec_source": "spec_md"},
-        )
-        validate_workspace_isolation(workspace.root)
-        shutil.copy2(workspace.manifest_path, outdir / "isolated_input_manifest.json")
 
-        stages.append("anthropic_generation")
-        if reuse_generation_artifacts is not None:
-            gen = load_generation_result_from_artifacts(
-                reuse_generation_artifacts,
-                output_dir=outdir / "generation_artifacts",
-            )
-        else:
-            gen = generate_assertions(
-                workspace,
-                output_dir=outdir / "generation_artifacts",
-                config=generator_defaults(),
-                transport=transport,
-            )
-    else:
-        raise ValidationError(f"unsupported generation method: {method}")
+def verify_from_output_dir(
+    design: DesignRecord,
+    generation_output_dir: Path,
+    *,
+    output_root: Path | None = None,
+    config: FormalConfig | None = None,
+    max_mutants: int | None = 1,
+    mode: GenerationMode = GenerationMode.BUG_PREVENTION,
+    method: str = "external",
+) -> dict[str, Any]:
+    """Verify a pre-generated assertion folder -- the pure-verifier entrypoint.
+
+    Consumes only the generator/verifier output-folder contract (see
+    :mod:`assertllm2_sby.gen_output`); imports no generator module. This is how
+    an external generator (e.g. fv-agent) feeds the SymbiYosys formal backend:
+    it writes a ``generation_result.json`` folder and hands the path here.
+    """
+    outdir, run_id, stages, failures, selection_reason = _prepare_run(design, output_root)
+    stages.append("load_generation_output")
+    gen = load_generation_output(
+        generation_output_dir,
+        output_dir=outdir / "generation_artifacts",
+    )
+    return _verify(
+        design,
+        gen,
+        outdir=outdir,
+        run_id=run_id,
+        stages=stages,
+        failures=failures,
+        selection_reason=selection_reason,
+        config=config,
+        mode=mode,
+        method=method,
+        max_mutants=max_mutants,
+    )
+
+
+def _verify(
+    design: DesignRecord,
+    gen: GenerationResult,
+    *,
+    outdir: Path,
+    run_id: str,
+    stages: list[str],
+    failures: list[str],
+    selection_reason: str,
+    config: FormalConfig | None,
+    mode: GenerationMode,
+    method: str,
+    max_mutants: int | None,
+) -> dict[str, Any]:
+    """Formal-verify a generation output with the SymbiYosys backend.
+
+    This is the JasperGold-substitute half of the pipeline. It consumes a
+    :class:`GenerationResult` (produced by any generator) and performs golden
+    evaluation, mutation scoring, coverage approximation, and reporting.
+    """
+    config = config or FormalConfig()
     if not gen.succeeded:
         failures.append(f"generation failed: {gen.blocked_reason}")
     model_cfg = model_configuration(gen)
