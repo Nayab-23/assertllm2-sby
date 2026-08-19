@@ -36,6 +36,20 @@ def resolve_assertllm2_checkout() -> Path:
     raise ValidationError(f"AssertLLM2 checkout not found; searched: {searched}")
 
 
+def resolve_assertllm2_checkout_optional() -> Path | None:
+    """Return the benchmark checkout, or ``None`` when it is not installed.
+
+    The checkout is an optional evaluation fixture, not a runtime dependency:
+    a deinitialized submodule leaves an empty directory behind, and a run that
+    never reads a benchmark design must not fail on its absence. Callers that
+    genuinely need the designs keep using the strict resolver above.
+    """
+    try:
+        return resolve_assertllm2_checkout()
+    except ValidationError:
+        return None
+
+
 def config_path() -> Path:
     return PACKAGE_ROOT / "AssertLLM2" / "configs" / "assertllm2_sby.yaml"
 

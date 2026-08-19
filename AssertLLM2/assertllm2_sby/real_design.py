@@ -18,7 +18,7 @@ from .formal_types import FormalConfig, FormalResult, FormalStatus, FormalTask, 
 # NOT imported at module scope. The verification path must not depend on any
 # assertion generator; generation modules are imported lazily inside _generate().
 from .gen_output import load_generation_output
-from .manifest import read_json, repo_state, sha256_file, write_json
+from .manifest import read_json, repo_state, repo_state_or_absent, sha256_file, write_json
 from .models import AssertionCandidate, DesignRecord, GenerationMode, GenerationResult, ValidationError
 from .runtime_config import generator_defaults  # neutral config helper (no generator import)
 from .mutation_runner import (
@@ -35,7 +35,12 @@ from .sby_backend import run_sby_task
 from .harness_builder import yosys_script_lines
 from .source_plan import build_source_plan, source_plan_artifact, write_blackbox_stubs
 
-from .paths import PACKAGE_ROOT, config_path, resolve_assertllm2_checkout, results_root
+from .paths import (
+    PACKAGE_ROOT,
+    config_path,
+    resolve_assertllm2_checkout_optional,
+    results_root,
+)
 
 
 GOLDEN_STATUS_MAP = {
@@ -985,7 +990,7 @@ def _verify(
         "sby": tool_line(["sby", "--version"]),
         "z3": tool_line(["z3", "--version"]),
         "assertllm2_sby": repo_state(PACKAGE_ROOT),
-        "assertllm2": repo_state(resolve_assertllm2_checkout()),
+        "assertllm2": repo_state_or_absent(resolve_assertllm2_checkout_optional()),
         "cloud_llm_gate_detected": bool(os.environ.get("ASSERTLLM2_SBY_ENABLE_CLOUD_LLM")),
         "anthropic_api_key_detected": bool(os.environ.get("ANTHROPIC_API_KEY")),
         "secret_values_logged": False,

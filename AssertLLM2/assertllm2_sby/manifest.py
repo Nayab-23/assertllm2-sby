@@ -74,5 +74,15 @@ def repo_state(path: Path) -> dict[str, Any]:
     }
 
 
+def repo_state_or_absent(path: Path | None) -> dict[str, Any]:
+    """Provenance for an optional checkout: record absence instead of raising."""
+    if path is None:
+        return {
+            "status": "absent",
+            "reason": "AssertLLM2 benchmark checkout is not installed",
+        }
+    return repo_state(path)
+
+
 def env_flag(name: str) -> bool:
     return os.environ.get(name, "").lower() in {"1", "true", "yes", "on"}

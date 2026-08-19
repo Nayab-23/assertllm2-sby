@@ -9,12 +9,12 @@ from typing import Any
 
 from .assertion_lowering import lower_assertions
 from .formal_types import FormalConfig, FormalResult, FormalStatus, FormalTask, SourcePlan
-from .manifest import env_flag, repo_state, write_json
+from .manifest import env_flag, repo_state, repo_state_or_absent, write_json
 from .mutation_runner import classify_mutant
 from .reporting import write_formal_summary
 from .sby_backend import run_sby_task
 
-from .paths import PACKAGE_ROOT, resolve_assertllm2_checkout, results_root
+from .paths import PACKAGE_ROOT, resolve_assertllm2_checkout_optional, results_root
 
 
 GOLDEN_RTL = """module synthetic_counter(
@@ -205,7 +205,7 @@ def run_formal_self_test(output_root: Path | None = None) -> dict[str, Any]:
         "formal_config": config.to_json(),
         "env_detection": env_detected,
         "assertllm2_sby": repo_state(PACKAGE_ROOT),
-        "assertllm2": repo_state(resolve_assertllm2_checkout()),
+        "assertllm2": repo_state_or_absent(resolve_assertllm2_checkout_optional()),
     }
     write_json(outdir / "environment.json", environment)
 
