@@ -147,6 +147,13 @@ def _lower_concurrent(match: re.Match[str]) -> tuple[str, tuple[str, ...], str |
         )
         body = f"if ({guard}) begin\n      {kind}({consequent});\n    end"
         return body, (), f"fixed_delay_{operator}_delay_{delay}", FIXED_DELAY_ASSUMPTIONS
+    # An implication not found at the top level is nested in a compound
+    # property expression, for example ``(a |=> b) and (c |=> d)``.  Treating
+    # that as an ordinary Boolean leaves raw SVA operators in procedural
+    # Verilog and fails only later in Yosys.  This lowerer cannot preserve those
+    # independent temporal obligations, so reject the shape here.
+    if IMPLICATION_OPERATOR_RE.search(expr):
+        return "", ("nested_or_composed_implication_not_supported",), None, ()
     delay = ANY_DELAY_RE.search(expr)
     if delay:
         token = delay.group("token")
@@ -227,6 +234,29 @@ def classify_and_lower_assertion(assertion_id: str, text: str) -> LoweredAsserti
             lowered_text="",
             supported=False,
             reasons=lowering_reasons,
+        )
+    # A supported result must be procedural Verilog, never partially lowered
+    # SVA.  Keep this postcondition independent of the individual rewrite rules
+    # so future parser misses also fail closed.
+    residual = []
+    if IMPLICATION_OPERATOR_RE.search(lowered):
+        residual.append("residual_implication_operator")
+    if ANY_DELAY_RE.search(lowered):
+        residual.append("residual_sequence_delay")
+    if re.search(
+        r"\b(?:property|endproperty|disable\s+iff)\b|@\s*\(",
+        lowered,
+        re.IGNORECASE,
+    ):
+        residual.append("residual_concurrent_property_syntax")
+    if residual:
+        return LoweredAssertion(
+            assertion_id=assertion_id,
+            kind=kind,
+            original_text=text,
+            lowered_text="",
+            supported=False,
+            reasons=tuple(residual),
         )
     return LoweredAssertion(
         assertion_id=assertion_id,

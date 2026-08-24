@@ -350,3 +350,18 @@ def test_fixed_delay_insufficient_history_and_vacuous_antecedent():
     )
     assert vacuous.supported
     assert "$past(req, 1)" in vacuous.lowered_text
+
+
+def test_composed_temporal_implications_fail_closed():
+    lowered = classify_and_lower_assertion(
+        "level_flags",
+        "level_flags: assert property (@(posedge clk) disable iff (rst) "
+        "((q_next == level1_value) |=> level1) and "
+        "((q_next == level2_value) |=> level2));",
+    )
+
+    assert lowered.supported is False
+    assert lowered.lowered_text == ""
+    assert lowered.reasons == (
+        "nested_or_composed_implication_not_supported",
+    )
